@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 import structlog
 
-from {{ package_name }}.logger import log, setup_logging
+from {{ package_name }}.logger import logger, setup_logging
 
 ROOT = Path(__file__).parents[3]
 
@@ -30,7 +30,7 @@ def test_structlog_event_is_json_on_stderr_only(
 ) -> None:
     setup_logging("INFO", debug=False)
 
-    log.info("page", url="https://example.com/")
+    logger.info("page", url="https://example.com/")
 
     captured = capsys.readouterr()
     assert captured.out == ""
@@ -57,19 +57,19 @@ def test_stdlib_loggers_use_the_same_renderer(
 def test_level_filters_both_kinds_of_logger(capsys: pytest.CaptureFixture[str]) -> None:
     setup_logging("WARNING", debug=False)
 
-    log.info("quiet")
+    logger.info("quiet")
     logging.getLogger("x").info("quiet")
-    log.warning("loud")
+    logger.warning("loud")
 
     assert [event["event"] for event in lines(capsys)] == ["loud"]
 
 
-def test_level_survives_scrapy_resetting_the_root_logger(
+def test_level_holds_when_scrapy_opens_its_loggers_at_debug(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     setup_logging("INFO", debug=False)
-    # configure_logging does this on every crawl
-    logging.root.setLevel(logging.NOTSET)
+    # configure_logging sets the `scrapy` logger to DEBUG, whatever the root level is
+    logging.getLogger("scrapy").setLevel(logging.DEBUG)
 
     logging.getLogger("scrapy.crawler").debug("noise")
 
@@ -80,7 +80,7 @@ def test_secret_keys_are_masked(capsys: pytest.CaptureFixture[str]) -> None:
     setup_logging("INFO", debug=False)
 
     secrets = {"password": "hunter2", "proxy": "http://u:p@h:1", "api_key": "k"}
-    log.info("login", **secrets, ok=1)
+    logger.info("login", **secrets, ok=1)
 
     (event,) = lines(capsys)
     assert (event["password"], event["proxy"], event["api_key"]) == ("***",) * 3
@@ -96,17 +96,60 @@ def test_url_credentials_are_masked_in_messages_and_tracebacks(
     try:
         raise ValueError("cannot reach http://user:pw@proxy.test:8080/")
     except ValueError:
-        log.exception("failed")
+        logger.exception("failed")
 
     err = capsys.readouterr().err
     assert "user:pw" not in err
     assert "***@proxy.test" in err
 
 
+def test_debug_mode_masks_tracebacks_too(capsys: pytest.CaptureFixture[str]) -> None:
+    setup_logging("INFO", debug=True)
+
+    try:
+        raise ValueError("cannot reach http://user:pw@proxy.test:8080/")
+    except ValueError:
+        logger.exception("failed")
+    logging.getLogger("scrapy.core").exception("again http://user:pw@proxy.test/")
+
+    assert "user:pw" not in capsys.readouterr().err
+
+
+def test_nested_values_and_awkward_passwords_are_masked(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    setup_logging("INFO", debug=False)
+
+    headers = {"Authorization": "Bearer abc", "Referer": "http://u:p@h/"}
+    logger.info("req", headers=headers, via=["http://user:p@ss@host/x"])
+
+    err = capsys.readouterr().err
+    assert "Bearer" not in err
+    assert "u:p@" not in err
+    assert "p@ss" not in err
+
+
+def test_standalone_scripts_get_masked_json_on_stderr() -> None:
+    code = (
+        "from {{ package_name }}.logger import logger;"
+        "logger.warning('retry', url='https://u:p@example.com/')"
+    )
+    result = subprocess.run(  # noqa: S603 - fixed snippet, no outside input
+        [sys.executable, "-c", code],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    assert result.stdout == ""
+    assert json.loads(result.stderr)["url"] == "https://***@example.com/"
+
+
 def test_debug_renders_for_a_human(capsys: pytest.CaptureFixture[str]) -> None:
     setup_logging("INFO", debug=True)
 
-    log.info("page", url="https://example.com/")
+    logger.info("page", url="https://example.com/")
 
     err = capsys.readouterr().err
     assert "page" in err

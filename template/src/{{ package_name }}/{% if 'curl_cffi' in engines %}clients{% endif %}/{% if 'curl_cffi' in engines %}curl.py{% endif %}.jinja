@@ -6,7 +6,7 @@ from urllib.parse import urlsplit
 from curl_cffi.requests import AsyncSession, Response, RetryStrategy
 
 from {{ package_name }}.config.settings import Settings, settings
-from {{ package_name }}.logger import log
+from {{ package_name }}.logger import logger
 
 RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
 MAX_RETRY_AFTER = 60
@@ -64,7 +64,7 @@ class CurlClient:
             if response.status_code not in RETRY_STATUSES:
                 break
             wait = self._wait(attempt, response)
-            log.warning(
+            logger.warning(
                 "curl_retry",
                 url=url,
                 status=response.status_code,
