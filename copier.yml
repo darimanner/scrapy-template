@@ -26,7 +26,7 @@ forbidden_names:
     resource, return, rlcompleter, ruff, runpy, sched, scrapy, scrapy_impersonate,
     scrapy_playwright, scripts, secrets, select, selectors, shelve, shlex, shutil, signal,
     site, smtplib, socket, socketserver, sqlite3, src, sre_compile, sre_constants, sre_parse,
-    ssl, stat, statistics, string, stringprep, struct, subprocess, symtable, sys, sysconfig,
+    ssl, stat, statistics, string, stringprep, struct, structlog, subprocess, symtable, sys, sysconfig,
     syslog, tabnanny, tarfile, tempfile, termios, test, tests, textwrap, this, threading,
     time, timeit, tkinter, token, tokenize, tomllib, trace, traceback, tracemalloc, try, tty,
     turtle, turtledemo, twisted, type, types, typing, unicodedata, unittest, urllib, uuid,
