@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+      - run: uv sync --locked
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run pytest
+{%- if has_browser %}
+      - uses: actions/cache@v6
+        with:
+          path: |
+{%- if 'playwright' in engines or 'patchright' in engines %}
+            ~/.cache/ms-playwright
+{%- endif %}
+{%- if 'camoucat' in engines %}
+            ~/.cache/camoucat
+{%- endif %}
+          key: browsers-{% raw %}${{ runner.os }}-${{ hashFiles('uv.lock') }}{% endraw %}
+      - run: make system-deps
+      - run: make install
+{%- endif %}
+      - run: make smoke
+
+  # Runs on every push{% if has_browser %}; a browser engine makes the build take a few minutes, so
+  # drop the trigger to a schedule if that gets in the way{% endif %}.
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build -t scraper .
+      - run: docker run --rm scraper list

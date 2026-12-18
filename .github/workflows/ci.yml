@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  # Dependabot cannot read pyproject.toml.jinja, so fresh resolution is checked here
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        engines:
+          - "[]"
+          - '["curl_cffi"]'
+          - '["playwright"]'
+          - '["patchright"]'
+          - '["camoucat"]'
+          - '["curl_cffi","playwright","patchright","camoucat"]'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+      - run: scripts/verify.sh /tmp/render "$ENGINES"
+        env:
+          ENGINES: ${{ matrix.engines }}
+          SMOKE: "1"
+
+  # Browser images take minutes to build and camoucat's is about 6 GB, so images are
+  # built on the weekly schedule and on demand, not on every push
+  docker:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        engines:
+          - "[]"
+          - '["curl_cffi"]'
+          - '["playwright"]'
+          - '["patchright"]'
+          - '["camoucat"]'
+          - '["curl_cffi","playwright","patchright","camoucat"]'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+      - run: scripts/docker-check.sh /tmp/render "$ENGINES"
+        env:
+          ENGINES: ${{ matrix.engines }}

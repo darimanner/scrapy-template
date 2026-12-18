@@ -1,0 +1,46 @@
+version: 2
+updates:
+  - package-ecosystem: uv
+    directory: /
+    schedule:
+      interval: weekly
+    # Same window as `exclude-newer` in pyproject.toml; security updates bypass it
+    cooldown:
+      default-days: 7
+    groups:
+      scrapy:
+        patterns:
+          - "scrapy*"
+{%- if 'curl_cffi' in engines %}
+        # Small package with weak publishing: its upgrades are read as a diff, alone
+        exclude-patterns:
+          - "scrapy-impersonate"
+{%- endif %}
+      dev:
+        dependency-type: development
+{%- if 'camoucat' in engines %}
+    ignore:
+      # camoucore pins playwright<1.63, so a newer release can never resolve
+      - dependency-name: playwright
+        versions: [">=1.63"]
+{%- endif %}
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    ignore:
+      # The Python version is a decision, not a drift{% if 'camoucat' in engines %}: camoucat does not run on 3.15 yet{% endif %}
+      - dependency-name: python
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+  - package-ecosystem: pre-commit
+    directory: /
+    schedule:
+      interval: weekly
