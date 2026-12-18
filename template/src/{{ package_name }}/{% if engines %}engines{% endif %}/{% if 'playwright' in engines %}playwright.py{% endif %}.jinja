@@ -1,0 +1,30 @@
+"""Chromium through Playwright and scrapy-playwright.
+
+Template-owned: `copier update` rewrites this file, so put per-site tweaks into the
+spider's `custom_settings` or request meta instead of editing it.
+
+Limits worth knowing:
+- Requests without META (`download_handler: "browser"` and `playwright: True`) silently
+  use plain HTTP; `playwright: True` alone is not enough.
+- The browser keeps its own headers (PLAYWRIGHT_PROCESS_REQUEST_HEADERS is None):
+  headers set on a Scrapy request are not forwarded, and the proxy comes from the
+  launch options.
+- One browser engine per spider: PLAYWRIGHT_BROWSER_PROVIDER is a single setting.
+"""
+
+from typing import Any
+
+from {{ package_name }}.config.settings import settings
+from {{ package_name }}.engines.browser_options import configured_launch_options
+
+HANDLER = "scrapy_playwright.handler.ScrapyPlaywrightDownloadHandler"
+
+META: dict[str, Any] = {"download_handler": "browser", "playwright": True}
+SETTINGS: dict[str, Any] = {
+    "DOWNLOAD_HANDLERS_BY_NAME": {"browser": HANDLER},
+    "PLAYWRIGHT_BROWSER_TYPE": "chromium",
+    "PLAYWRIGHT_LAUNCH_OPTIONS": configured_launch_options(),
+    "PLAYWRIGHT_DEFAULT_NAVIGATION_TIMEOUT": settings.browser.navigation_timeout_ms,
+    "PLAYWRIGHT_PROCESS_REQUEST_HEADERS": None,
+}
+DEFAULT: dict[str, Any] = SETTINGS | {"ENGINE_DEFAULT_META": META}

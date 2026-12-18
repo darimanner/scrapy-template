@@ -1,0 +1,14 @@
+version: 2
+updates:
+  # The template's pyproject.toml.jinja is not parseable, so Python dependencies are
+  # checked by the weekly render workflow instead
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+  - package-ecosystem: pre-commit
+    directory: /template
+    schedule:
+      interval: weekly

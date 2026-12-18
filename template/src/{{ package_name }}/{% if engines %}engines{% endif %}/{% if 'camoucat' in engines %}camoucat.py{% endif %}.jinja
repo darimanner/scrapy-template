@@ -1,0 +1,89 @@
+"""Firefox-based Camoucat (fingerprint spoofing) through scrapy-playwright's provider.
+
+Template-owned: `copier update` rewrites this file, so put per-site tweaks into the
+spider's `custom_settings` or request meta instead of editing it.
+
+Limits worth knowing:
+- Requests without META (`download_handler: "browser"` and `playwright: True`) silently
+  use plain HTTP; `playwright: True` alone is not enough.
+- The browser keeps its own headers (PLAYWRIGHT_PROCESS_REQUEST_HEADERS is None):
+  headers set on a Scrapy request are not forwarded, and the proxy comes from the
+  launch options. With a proxy, `geoip` aligns locale and timezone with its exit IP.
+- Camoucat reports anonymous anti-bot outcomes to its author by default; it is switched
+  off here (`telemetry=False`). Remove that option to opt in.
+- One browser engine per spider: PLAYWRIGHT_BROWSER_PROVIDER is a single setting.
+- camoucat pins playwright below 1.63 and Python below 3.15.
+"""
+
+from contextlib import AsyncExitStack
+from typing import TYPE_CHECKING, Any
+
+from scrapy_playwright.handler import PERSISTENT_CONTEXT_PATH_KEY, Config
+
+from {{ package_name }}.config.settings import settings
+from {{ package_name }}.engines.browser_options import (
+    configured_proxy_url,
+    playwright_proxy,
+)
+
+if TYPE_CHECKING:
+    from playwright.async_api import Browser, BrowserContext
+
+
+def camoucat_options(headless: bool, proxy_url: str | None) -> dict[str, Any]:
+    options: dict[str, Any] = {
+        "headless": headless,
+        "geoip": proxy_url is not None,
+        "telemetry": False,
+    }
+    if proxy := playwright_proxy(proxy_url):
+        options["proxy"] = proxy
+    return options
+
+
+class CamoucatBrowserProvider:
+    def __init__(self, config: Config) -> None:
+        self.config = config
+        self.stack = AsyncExitStack()
+
+    async def start(self) -> None:
+        pass
+
+    async def launch_browser(self) -> Browser:
+        from camoucat.async_api import AsyncCamoucat
+
+        return await self.stack.enter_async_context(
+            AsyncCamoucat(**self.config.launch_options)
+        )
+
+    async def launch_persistent_context(
+        self, context_kwargs: dict[str, Any]
+    ) -> BrowserContext:
+        from camoucat.async_api import AsyncCamoucat
+
+        return await self.stack.enter_async_context(
+            AsyncCamoucat(
+                persistent_context=True,
+                user_data_dir=context_kwargs[PERSISTENT_CONTEXT_PATH_KEY],
+                **self.config.launch_options,
+            )
+        )
+
+    async def close(self) -> None:
+        await self.stack.aclose()
+
+
+HANDLER = "scrapy_playwright.handler.ScrapyPlaywrightDownloadHandler"
+
+META: dict[str, Any] = {"download_handler": "browser", "playwright": True}
+SETTINGS: dict[str, Any] = {
+    "DOWNLOAD_HANDLERS_BY_NAME": {"browser": HANDLER},
+    "PLAYWRIGHT_BROWSER_PROVIDER": f"{__name__}.CamoucatBrowserProvider",
+    "PLAYWRIGHT_BROWSER_TYPE": "firefox",
+    "PLAYWRIGHT_LAUNCH_OPTIONS": camoucat_options(
+        settings.browser.headless, configured_proxy_url()
+    ),
+    "PLAYWRIGHT_DEFAULT_NAVIGATION_TIMEOUT": settings.browser.navigation_timeout_ms,
+    "PLAYWRIGHT_PROCESS_REQUEST_HEADERS": None,
+}
+DEFAULT: dict[str, Any] = SETTINGS | {"ENGINE_DEFAULT_META": META}

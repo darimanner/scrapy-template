@@ -4,43 +4,203 @@
 
 ## Requirements
 
-- Python 3.14
-- [uv](https://docs.astral.sh/uv/)
+- Python {% if 'camoucat' in engines %}3.14 (camoucat does not support 3.15 yet){% else %}3.14{% endif %}
+- [uv](https://docs.astral.sh/uv/) 0.9 or newer
+- Docker, only to build the image
 
 ## Setup
 
 ```bash
-uv sync
-uv run pre-commit install
+make install
+cp .env.example .env   # optional, every value has a default
 ```
+
+`make install` runs `uv sync`, {% if has_browser %}downloads the browsers of the selected engines, {% endif %}and installs the pre-commit hooks. Run every command from the project root: `.env` and `data/` are resolved against the current directory.
+{%- if has_browser %}
+
+On a bare Linux machine run `make system-deps` first (it asks for sudo itself, do not prefix it with `sudo`): it installs the system libraries the browsers link against. macOS needs nothing.
+{%- endif %}
 
 ## Run
 
 ```bash
-uv run scrapy list
-uv run scrapy crawl quotes -O quotes.jsonl
+make run SPIDER=quotes
+# the same without make; several spiders run together in one process
+uv run {{ project_name }} quotes
+uv run {{ project_name }} --list
+uv run {{ project_name }} quotes -s DOWNLOAD_DELAY=2
 ```
 
-## Add a spider
+The entry point is `src/{{ package_name }}/main.py`: it loads the project settings and starts the spiders you name, so no `scrapy` command is needed (`scrapy crawl` still works, and `make fixture` uses `scrapy fetch`). Every run writes a new file, `data/<spider>/<time>.jsonl` (set `OUTPUT__FEED_URI` to change it, or leave it empty to turn the default feed off). `scrapy crawl <spider> -O file.json` adds a second feed next to it. `data/` is git-ignored; to hand the result over, zip that folder.
+
+## Add a site
 
 ```bash
-uv run scrapy genspider <name> <domain>
+make new NAME=shop URL=https://shop.example.com/catalog
+make fixture SPIDER=shop NAME=catalog URL=https://shop.example.com/catalog
+make test
 ```
 
-New spiders land in `src/spiders/`.
+`make new` creates `src/{{ package_name }}/spiders/shop/` with a spider, `parsers.py`, `items.py` and a test. Parsers take a `Response` and return items or URLs, and are tested on saved HTML in `tests/fixtures/`, never on the network. `make fixture` saves a page through the spider's own settings, so a spider that needs an engine must set it in `custom_settings` before the fixture is recorded; it keeps the old file when the download comes back empty.
+
+Names are lowercase Python identifiers up to 20 characters.
+{%- if engines %}
+
+## Engines
+
+A spider picks an engine in `custom_settings`; each engine module has `META` (send one request through it), `SETTINGS` (make it available) and `DEFAULT` (`SETTINGS` plus every request of the spider through it).
+
+```python
+{%- set browsers = engines | reject('equalto', 'curl_cffi') | sort | list %}
+{%- if 'curl_cffi' in engines and browsers %}
+from {{ package_name }}.engines import curl_cffi, {{ browsers[0] }}
+{%- elif 'curl_cffi' in engines %}
+from {{ package_name }}.engines import curl_cffi
+{%- else %}
+from {{ package_name }}.engines import {{ browsers[0] }}
+{%- endif %}
+
+
+class ShopSpider(scrapy.Spider):
+    name = "shop"
+{%- if 'curl_cffi' in engines and has_browser %}
+    # curl by default, the browser on demand
+    custom_settings = curl_cffi.DEFAULT | {{ browsers[0] }}.SETTINGS
+
+    async def start(self):
+        # rendered in the browser
+        yield scrapy.Request(CATALOG_URL, meta={{ browsers[0] }}.META)
+{%- elif 'curl_cffi' in engines %}
+    custom_settings = curl_cffi.DEFAULT
+{%- else %}
+    custom_settings = {{ engines | sort | first }}.DEFAULT
+{%- endif %}
+```
+
+| Engine | Use it for | Image size |
+|---|---|---|
+{%- if 'curl_cffi' in engines %}
+| `curl_cffi` | plain HTTP with a real browser's TLS and HTTP/2 fingerprint, no JavaScript | 0.68 GB |
+{%- endif %}
+{%- if 'playwright' in engines %}
+| `playwright` | JavaScript pages in Chromium | 2.6 GB |
+{%- endif %}
+{%- if 'patchright' in engines %}
+| `patchright` | JavaScript pages behind bot checks, patched Chromium | 3.0 GB |
+{%- endif %}
+{%- if 'camoucat' in engines %}
+| `camoucat` | fingerprint-spoofing Firefox, with GeoIP when a proxy is set | 6.1 GB |
+{%- endif %}
+
+Sizes are the uncompressed Docker images built on arm64; a project without engines is 0.57 GB.
+
+Gotchas:
+
+- **Silent fallbacks.** A request without the engine's meta goes through plain Scrapy and nothing complains: {% if 'curl_cffi' in engines %}`impersonate` for curl_cffi{% endif %}{% if 'curl_cffi' in engines and has_browser %}, {% endif %}{% if has_browser %}the browsers need the whole `META` (`download_handler: "browser"` and `playwright: True`), and `playwright: True` alone, as scrapy-playwright's own docs show it, is not enough{% endif %}.{% if 'curl_cffi' in engines %} Check `"impersonate" in response.flags` when in doubt.{% endif %}
+{%- if has_browser %}
+- **One browser per spider.** `PLAYWRIGHT_BROWSER_PROVIDER` is a single setting per crawler. Different spiders may use different browsers{% if 'curl_cffi' in engines %}; curl_cffi combines with any of them{% endif %}.
+{%- endif %}
+{%- if 'curl_cffi' in engines and has_browser %}
+- **Mixing engines.** Make curl_cffi the default and the browser on demand, as above. The other way round does not work: the default engine's meta is added to every request, so a request meant for curl would go to the browser.
+{%- endif %}
+- **Engine modules are template-owned.** `copier update` rewrites them; put per-site changes into `custom_settings` or request meta.
+{%- if 'curl_cffi' in engines %}
+- **curl_cffi headers.** The spider's `USER_AGENT` and default headers are switched off so the impersonated browser's own headers go out. Plain requests of that spider then carry no User-Agent. `DOWNLOAD_MAXSIZE` is not enforced; for one request use `meta={"impersonate_curl_options": {CurlOpt.MAXFILESIZE: n}}`, which works only when the server announces a `Content-Length`.
+{%- endif %}
+{%- if has_browser %}
+- **Browser headers.** Browsers keep their own headers: headers set on a Scrapy request are not forwarded. The proxy comes from the launch options, and Scrapy sets no `proxy` meta on browser requests.
+{%- endif %}
+{%- if 'playwright' in engines or 'patchright' in engines %}
+- **Chromium.** A persistent context (`user_data_dir`) does not get the configured proxy, and Chromium cannot authenticate to a SOCKS5 proxy, so `socks5://user:pass@...` fails to launch.
+{%- endif %}
+{%- if 'camoucat' in engines %}
+- **Camoucat.** Needs Python below 3.15 and playwright below 1.63. It reports anonymous anti-bot outcomes to its author by default; this template turns that off with `telemetry=False` in `engines/camoucat.py`. With a proxy, `geoip` looks up the exit IP through public IP services on every launch and the launch fails if they are unreachable.
+{%- endif %}
+{%- endif %}
+{%- if 'curl_cffi' in engines %}
+
+## CurlClient
+
+For requests outside the Scrapy scheduler (auth tokens, side APIs, one-off checks):
+
+```python
+from {{ package_name }}.clients.curl import CurlClient
+
+async with CurlClient() as client:
+    response = await client.get("https://example.com/api/token")
+```
+
+It impersonates the configured browser, uses the proxy and timeouts from the configuration, retries network errors and HTTP 429 and 5xx (honouring `Retry-After`), and returns the last response instead of raising on a status. It bypasses Scrapy: no stats, throttling, robots.txt or HTTP cache. Retries assume idempotent requests; for a non-idempotent POST set `CURL__RETRY_COUNT=0`. The session is exposed as `client.session` for everything else curl_cffi offers.
+{%- endif %}
+
+## Async model
+
+Scrapy runs on Twisted's asyncio reactor, so spiders are plain `async` code: `async def start()`, `async def` callbacks, and `await scrapy.Request(...)` inside a callback{% if has_browser %}; Playwright runs on the same event loop{% endif %}. Use `await` for a single dependency, such as a token or a detail needed to build the next request. In a crawl, `yield` requests instead: awaiting inside a loop runs them one after another. Scrapy's reactor-less mode is not used because scrapy-playwright refuses it.
+
+## Configuration
+
+Settings come from environment variables and `.env`, grouped as `GROUP__FIELD`; see `.env.example` for every variable and its default. `src/{{ package_name }}/settings.py` maps them to Scrapy settings, and `-s KEY=VALUE` or a spider's `custom_settings` still override them (logging excepted, see below). An invalid value stops the run with the variable's name and without echoing secrets. The proxy URL, credentials included, goes into `PROXY__URL` and is used by every engine{% if 'curl_cffi' in engines %} and by `CurlClient`{% endif %}.
+
+## Logging
+
+Everything is logged through [structlog](https://www.structlog.org/): Scrapy, Twisted and library logs share one renderer with your own. Output is JSON on stderr (stdout stays free for data); `LOGGER__DEBUG=true` switches to a console view, and `LOGGER__LEVEL` sets the level. Scrapy's own log switches (`-s LOG_LEVEL`, `--logfile`, `--nolog`, `-L`) have no effect; redirect stderr to write a file. Event keys such as `password`, `token`, `cookie` and `proxy` (also inside dicts and lists), and `user:pass@` inside any string, are masked. Objects such as a `Request` are printed as they are, so log their fields instead.
+
+```python
+from {{ package_name }}.logger import logger
+
+logger.info("page_parsed", url=response.url, items=len(items))
+```
+
+In a standalone script call `setup_logging(level, debug=False)` from the same module first; without it structlog prints a console view to stdout.
+
+Scrapy starts a remote-control HTTP server on every crawl (localhost, random port, bearer token). Turn it off with `-s REMOTE_CONTROL_ENABLED=False` if you do not need it.
 
 ## Checks
 
 ```bash
-uv run ruff check .
-uv run ruff format .
-uv run pytest
+make check    # pre-commit: ruff, formatting, file hygiene
+make test     # unit tests, no network
+make smoke    # crawls a local test server{% if engines %} with every selected engine{% endif %}
+```
+
+The unit tests run on static HTML. `make smoke` asserts on scraped items, because Scrapy exits with code 0 even when every request failed.
+
+## Dependency cooldown
+
+`pyproject.toml` sets `[tool.uv] exclude-newer = "7 days"`: uv ignores releases younger than a week, which blocks most hijacked releases. Dependabot has the matching `cooldown` (security updates bypass it). Lower bounds in `dependencies` must be older than the window. To take a fresh release of one package, exempt it:
+
+```toml
+[tool.uv]
+exclude-newer-package = { some-package = false }
+```
+
+Remove the entry once the release is a week old.
+{%- if 'camoucat' in engines %}
+
+The camoucat release chain is younger than the window at the time of writing, so `camoucat`, `camoucore` and `myuri` are exempt already. Remove that line after 2026-12-22.
+{%- endif %}
+
+## Docker
+
+```bash
+docker build -t {{ project_name }} .
+touch .env   # --env-file fails when the file is missing; empty means all defaults
+docker run --rm --env-file .env -v "$PWD/data:/app/data" {{ project_name }} quotes
+```
+
+The image runs as user 1000, so create `data/` for it first: `mkdir -p data && chown 1000:1000 data`. Without that the run still exits 0 and reports scraped items, but the feed cannot write them (look for `PermissionError` in the log). `--env-file` takes values literally: no quotes around them and no inline comments. The default command is `scrapy list`. For scheduled runs use cron or a systemd timer on the host:
+
+```cron
+0 3 * * * cd /srv/{{ project_name }} && docker run --rm --env-file .env -v "$PWD/data:/app/data" {{ project_name }} quotes
 ```
 
 ## Template updates
 
-Generated from [scrapy-template](https://github.com/darimanner/scrapy-template). Pull template changes with:
+Generated from [scrapy-template](https://github.com/darimanner/scrapy-template). Pull template changes with `uvx copier update`; it keeps your spiders. Change engines through the answers, never by deleting files:
 
 ```bash
-uvx copier update
+uvx copier update --data 'engines=["curl_cffi", "playwright"]'
+make install
 ```
+
+Removing an engine deletes its module (a spider that imports it fails on import, which is the signal). If a dependency you added sits next to an engine line in `pyproject.toml`, the update leaves conflict markers there: resolve them, then run `make install` to re-lock and fetch browsers.

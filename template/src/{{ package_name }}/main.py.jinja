@@ -1,0 +1,65 @@
+"""Run spiders without the scrapy command.
+
+Examples: `uv run {{ project_name }} quotes`, `uv run {{ project_name }} --list`,
+`uv run {{ project_name }} quotes other_spider -s DOWNLOAD_DELAY=2`.
+"""
+
+import argparse
+import sys
+
+from scrapy.crawler import AsyncCrawlerProcess
+from scrapy.settings import Settings
+from scrapy.spiderloader import SpiderLoader
+
+SETTINGS_MODULE = "{{ package_name }}.settings"
+
+
+def load_settings(overrides: list[str]) -> Settings:
+    settings = Settings()
+    settings.setmodule(SETTINGS_MODULE, priority="project")
+    for item in overrides:
+        key, _, value = item.partition("=")
+        settings.set(key, value, priority="cmdline")
+    return settings
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="{{ project_name }}",
+        description="Run one or more spiders in one process.",
+    )
+    parser.add_argument("spiders", nargs="*", help="spider names")
+    parser.add_argument("--list", action="store_true", help="print the spider names")
+    parser.add_argument(
+        "-s",
+        dest="overrides",
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
+        help="override a Scrapy setting",
+    )
+    args = parser.parse_args(argv)
+    if any("=" not in item for item in args.overrides):
+        parser.error("-s expects KEY=VALUE")
+
+    settings = load_settings(args.overrides)
+    available = SpiderLoader.from_settings(settings).list()
+    if args.list:
+        sys.stdout.write("".join(f"{name}\n" for name in available))
+        return 0
+    unknown = [name for name in args.spiders if name not in available]
+    if not args.spiders or unknown:
+        parser.error(
+            f"pick spiders from: {', '.join(available) or 'none yet, run make new'}"
+            + (f" (unknown: {', '.join(unknown)})" if unknown else "")
+        )
+
+    process = AsyncCrawlerProcess(settings)
+    for name in args.spiders:
+        process.crawl(name)
+    process.start()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

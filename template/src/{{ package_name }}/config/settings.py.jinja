@@ -1,0 +1,129 @@
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field, SecretStr, ValidationError, field_validator
+from pydantic.fields import FieldInfo
+from pydantic_settings import (
+    BaseSettings,
+    DotEnvSettingsSource,
+    EnvSettingsSource,
+    PydanticBaseSettingsSource,
+    SettingsConfigDict,
+)
+from pydantic_settings.exceptions import SettingsError
+
+
+class _IgnoreBareGroups:
+    """Skip a variable named after a whole group; only GROUP__FIELD belongs to us."""
+
+    def get_field_value(self, field: FieldInfo, field_name: str) -> tuple[Any, str, bool]:
+        value, key, is_complex = super().get_field_value(field, field_name)
+        # IDEs and desktops export names like BROWSER, which would be parsed as JSON
+        is_group = isinstance(field.annotation, type) and issubclass(
+            field.annotation, BaseModel
+        )
+        return (None if is_group else value), key, is_complex
+
+
+class _EnvSource(_IgnoreBareGroups, EnvSettingsSource):
+    pass
+
+
+class _DotEnvSource(_IgnoreBareGroups, DotEnvSettingsSource):
+    pass
+
+
+class ScraperSettings(BaseModel):
+    concurrent_requests: int = 8
+    concurrent_requests_per_domain: int = 1
+    download_delay: float = 1.0
+    download_timeout: int = 30
+    retry_times: int = 2
+    robotstxt_obey: bool = True
+
+
+class CacheSettings(BaseModel):
+    enabled: bool = False
+    dir: str = "httpcache"
+    expiration_secs: int = 0
+
+
+class LoggerSettings(BaseModel):
+    level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
+    debug: bool = False
+
+
+class ProxySettings(BaseModel):
+    url: SecretStr | None = None
+
+    @field_validator("url", mode="before")
+    @classmethod
+    def empty_to_none(cls, value: object) -> object:
+        return None if value == "" else value
+
+
+class OutputSettings(BaseModel):
+    feed_uri: str = "data/%(name)s/%(time)s.jsonl"
+{% if 'curl_cffi' in engines %}
+
+class CurlSettings(BaseModel):
+    impersonate: str = "chrome"
+    retry_count: int = Field(2, ge=0)
+    retry_backoff: Literal["linear", "exponential"] = "exponential"
+    retry_delay: float = Field(0.5, ge=0)
+    timeout: float = Field(30.0, gt=0)
+    max_clients: int = Field(10, ge=1)
+{% endif %}{% if has_browser %}
+
+class BrowserSettings(BaseModel):
+    headless: bool = True
+    navigation_timeout_ms: int = 30000
+{% endif %}
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=".env", env_nested_delimiter="__", extra="ignore"
+    )
+
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        return (
+            init_settings,
+            _EnvSource(settings_cls),
+            _DotEnvSource(settings_cls),
+            file_secret_settings,
+        )
+
+    scraper: ScraperSettings = Field(default_factory=ScraperSettings)
+    cache: CacheSettings = Field(default_factory=CacheSettings)
+    logger: LoggerSettings = Field(default_factory=LoggerSettings)
+    proxy: ProxySettings = Field(default_factory=ProxySettings)
+    output: OutputSettings = Field(default_factory=OutputSettings)
+{%- if 'curl_cffi' in engines %}
+    curl: CurlSettings = Field(default_factory=CurlSettings)
+{%- endif %}
+{%- if has_browser %}
+    browser: BrowserSettings = Field(default_factory=BrowserSettings)
+{%- endif %}
+
+
+def load_settings() -> Settings:
+    try:
+        return Settings()
+    except ValidationError as exc:
+        lines = "\n".join(
+            f"  {'__'.join(str(part) for part in err['loc']).upper()}: {err['msg']}"
+            for err in exc.errors()
+        )
+        raise SystemExit(f"Invalid configuration:\n{lines}") from None
+    except SettingsError as exc:
+        raise SystemExit(f"Invalid configuration:\n  {exc}") from None
+
+
+settings = load_settings()

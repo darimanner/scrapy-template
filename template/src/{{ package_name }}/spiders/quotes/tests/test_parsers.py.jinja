@@ -1,0 +1,31 @@
+from collections.abc import Callable
+
+from scrapy.http import HtmlResponse
+
+from {{ package_name }}.spiders.quotes.parsers import (
+    next_page_url,
+    parse_quotes,
+)
+
+URL = "https://quotes.toscrape.com/"
+ResponseFrom = Callable[[str, str], HtmlResponse]
+
+
+def test_parse_quotes_returns_items(response_from: ResponseFrom) -> None:
+    items = parse_quotes(response_from("quotes_page1.html", URL))
+
+    assert len(items) == 10
+    assert items[0].author == "Albert Einstein"
+    assert items[0].tags == ["change", "deep-thoughts", "thinking", "world"]
+
+
+def test_next_page_url_points_to_page_2(response_from: ResponseFrom) -> None:
+    response = response_from("quotes_page1.html", URL)
+
+    assert next_page_url(response) == "https://quotes.toscrape.com/page/2/"
+
+
+def test_next_page_url_is_none_on_last_page(response_from: ResponseFrom) -> None:
+    response = response_from("quotes_last_page.html", f"{URL}page/10/")
+
+    assert next_page_url(response) is None

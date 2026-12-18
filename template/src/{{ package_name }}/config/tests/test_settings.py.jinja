@@ -1,0 +1,105 @@
+import os
+from pathlib import Path
+
+import pytest
+
+from {{ package_name }}.config.settings import (
+    Settings,
+    load_settings,
+)
+
+ENV_EXAMPLE = Path(__file__).parents[4] / ".env.example"
+
+
+@pytest.fixture(autouse=True)
+def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    prefixes = tuple(f"{group.upper()}__" for group in Settings.model_fields)
+    for name in [name for name in os.environ if name.startswith(prefixes)]:
+        monkeypatch.delenv(name)
+
+
+def test_defaults_load_without_env_file() -> None:
+    settings = load_settings()
+
+    assert settings.scraper.download_delay == 1.0
+    assert settings.output.feed_uri == "data/%(name)s/%(time)s.jsonl"
+    assert settings.proxy.url is None
+    # Scrapy resolves HTTPCACHE_DIR against its own .scrapy folder
+    assert settings.cache.dir == "httpcache"
+
+
+def test_env_overrides_nested_field(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SCRAPER__DOWNLOAD_DELAY", "3")
+
+    assert load_settings().scraper.download_delay == 3.0
+
+
+def test_invalid_value_exits_with_field_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SCRAPER__DOWNLOAD_DELAY", "abc")
+
+    with pytest.raises(SystemExit) as exc:
+        load_settings()
+
+    message = str(exc.value)
+    assert "SCRAPER__DOWNLOAD_DELAY" in message
+    assert "abc" not in message
+
+
+def test_bare_group_variable_is_not_ours(monkeypatch: pytest.MonkeyPatch) -> None:
+    # IDEs and desktops export names like BROWSER; they must not be parsed as a group
+    monkeypatch.setenv("PROXY", "/usr/bin/firefox")
+    monkeypatch.setenv("PROXY__URL", "http://host:1")
+
+    assert load_settings().proxy.url is not None
+
+
+def test_bare_group_variable_in_the_env_file_is_not_ours(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    (tmp_path / ".env").write_text("PROXY=/usr/bin/firefox\nLOGGER__LEVEL=DEBUG\n")
+    monkeypatch.chdir(tmp_path)
+
+    assert load_settings().logger.level == "DEBUG"
+
+
+def test_proxy_secret_not_in_repr_or_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PROXY__URL", "http://user:pa55@host:1")
+
+    assert "pa55" not in repr(load_settings())
+
+    monkeypatch.setenv("SCRAPER__DOWNLOAD_DELAY", "abc")
+    with pytest.raises(SystemExit) as exc:
+        load_settings()
+    assert "pa55" not in str(exc.value)
+
+
+{%- if 'curl_cffi' in engines %}
+
+
+def test_negative_curl_retry_count_exits_with_field_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("CURL__RETRY_COUNT", "-1")
+
+    with pytest.raises(SystemExit, match="CURL__RETRY_COUNT"):
+        load_settings()
+{%- endif %}
+
+
+def test_empty_proxy_url_is_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PROXY__URL", "")
+
+    assert load_settings().proxy.url is None
+
+
+def test_env_example_lists_every_field() -> None:
+    text = ENV_EXAMPLE.read_text()
+    names = [
+        f"{group}__{field}".upper()
+        for group, info in Settings.model_fields.items()
+        for field in info.annotation.model_fields
+    ]
+
+    assert names
+    assert [name for name in names if name not in text] == []

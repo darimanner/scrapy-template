@@ -1,0 +1,179 @@
+from collections.abc import Iterator
+import json
+import logging
+from pathlib import Path
+import subprocess
+import sys
+from typing import Any
+
+import pytest
+import structlog
+
+from {{ package_name }}.logger import logger, setup_logging
+
+ROOT = Path(__file__).parents[3]
+
+
+@pytest.fixture(autouse=True)
+def clean_logging() -> Iterator[None]:
+    yield
+    logging.root.handlers.clear()
+    structlog.reset_defaults()
+
+
+def lines(capsys: pytest.CaptureFixture[str]) -> list[dict[str, Any]]:
+    return [json.loads(line) for line in capsys.readouterr().err.splitlines()]
+
+
+def test_structlog_event_is_json_on_stderr_only(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    setup_logging("INFO", debug=False)
+
+    logger.info("page", url="https://example.com/")
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    event = json.loads(captured.err)
+    assert (event["event"], event["level"], event["url"]) == (
+        "page",
+        "info",
+        "https://example.com/",
+    )
+    assert "timestamp" in event
+
+
+def test_stdlib_loggers_use_the_same_renderer(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    setup_logging("INFO", debug=False)
+
+    logging.getLogger("scrapy.core.engine").info("Spider opened")
+
+    (event,) = lines(capsys)
+    assert (event["event"], event["logger"]) == ("Spider opened", "scrapy.core.engine")
+
+
+def test_level_filters_both_kinds_of_logger(capsys: pytest.CaptureFixture[str]) -> None:
+    setup_logging("WARNING", debug=False)
+
+    logger.info("quiet")
+    logging.getLogger("x").info("quiet")
+    logger.warning("loud")
+
+    assert [event["event"] for event in lines(capsys)] == ["loud"]
+
+
+def test_level_holds_when_scrapy_opens_its_loggers_at_debug(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    setup_logging("INFO", debug=False)
+    # configure_logging sets the `scrapy` logger to DEBUG, whatever the root level is
+    logging.getLogger("scrapy").setLevel(logging.DEBUG)
+
+    logging.getLogger("scrapy.crawler").debug("noise")
+
+    assert lines(capsys) == []
+
+
+def test_secret_keys_are_masked(capsys: pytest.CaptureFixture[str]) -> None:
+    setup_logging("INFO", debug=False)
+
+    secrets = {"password": "hunter2", "proxy": "http://u:p@h:1", "api_key": "k"}
+    logger.info("login", **secrets, ok=1)
+
+    (event,) = lines(capsys)
+    assert (event["password"], event["proxy"], event["api_key"]) == ("***",) * 3
+    assert event["ok"] == 1
+
+
+def test_url_credentials_are_masked_in_messages_and_tracebacks(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    setup_logging("INFO", debug=False)
+
+    logging.getLogger("scrapy.core").warning("via http://user:pw@proxy.test:8080/")
+    try:
+        raise ValueError("cannot reach http://user:pw@proxy.test:8080/")
+    except ValueError:
+        logger.exception("failed")
+
+    err = capsys.readouterr().err
+    assert "user:pw" not in err
+    assert "***@proxy.test" in err
+
+
+def test_debug_mode_masks_tracebacks_too(capsys: pytest.CaptureFixture[str]) -> None:
+    setup_logging("INFO", debug=True)
+
+    try:
+        raise ValueError("cannot reach http://user:pw@proxy.test:8080/")
+    except ValueError:
+        logger.exception("failed")
+    logging.getLogger("scrapy.core").exception("again http://user:pw@proxy.test/")
+
+    assert "user:pw" not in capsys.readouterr().err
+
+
+def test_nested_values_and_awkward_passwords_are_masked(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    setup_logging("INFO", debug=False)
+
+    headers = {"Authorization": "Bearer abc", "Referer": "http://u:p@h/"}
+    logger.info("req", headers=headers, via=["http://user:p@ss@host/x"])
+
+    err = capsys.readouterr().err
+    assert "Bearer" not in err
+    assert "u:p@" not in err
+    assert "p@ss" not in err
+
+
+def test_standalone_scripts_get_masked_json_on_stderr() -> None:
+    code = (
+        "from {{ package_name }}.logger import logger;"
+        "logger.warning('retry', url='https://u:p@example.com/')"
+    )
+    result = subprocess.run(  # noqa: S603 - fixed snippet, no outside input
+        [sys.executable, "-c", code],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    assert result.stdout == ""
+    assert json.loads(result.stderr)["url"] == "https://***@example.com/"
+
+
+def test_debug_renders_for_a_human(capsys: pytest.CaptureFixture[str]) -> None:
+    setup_logging("INFO", debug=True)
+
+    logger.info("page", url="https://example.com/")
+
+    err = capsys.readouterr().err
+    assert "page" in err
+    assert not err.startswith("{")
+
+
+def test_setting_up_twice_does_not_duplicate_lines(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    setup_logging("INFO", debug=False)
+    setup_logging("INFO", debug=False)
+
+    logging.getLogger("x").info("once")
+
+    assert len(lines(capsys)) == 1
+
+
+def test_scrapy_does_not_install_its_own_handler() -> None:
+    result = subprocess.run(
+        [sys.executable, "-m", "scrapy", "settings", "--get", "LOG_INSTALL_ROOT_HANDLER"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    assert result.stdout.strip() == "False"

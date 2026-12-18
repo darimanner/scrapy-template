@@ -4,46 +4,40 @@ Copier template for Scrapy projects. Everything under `template/` is rendered in
 
 ## Layout
 
-- `copier.yml`: questions and Copier settings (`_subdirectory: template`)
+- `copier.yml`: questions (`project_name`, `engines`, ...), computed answers (`package_name`, `has_browser`, `forbidden_names`) and Copier settings
 - `template/`: project payload. Files ending in `.jinja` are rendered, the rest are copied as is
-- `template/src/`: the Scrapy project package (`scrapy.cfg` points at `src.settings`)
-- `template/uv.lock.jinja`: lock file with the project name templated, generated (see below)
-- `template/{{ _copier_conf.answers_file }}.jinja`: answers file that makes `copier update` work
+- `template/src/{{ package_name }}/`: the generated Scrapy package; folders and files for an engine are named `{% if 'curl_cffi' in engines %}name{% endif %}`, with `.jinja` outside the condition when the file is a template
+- `template/tests/smoke/`: smoke checks, one parametrised test per selected engine
+- `scripts/`: `render.sh`, `verify.sh`, `docker-check.sh` (see below)
+- `.github/`: this repository's CI and Dependabot; `template/.github/` is what generated projects get
 
 ## Rules
 
-- Python 3.14, current Scrapy, uv, ruff, pytest, pre-commit. Keep `requires-python`, `.python-version` and the lock file in step.
-- This is a foundation: keep it minimal and comment free. The quotes spider is the only example.
-- Spiders use the async `start()` API, not `start_requests()`.
-- Tests parse static `HtmlResponse` objects and never hit the network.
+- Python 3.14, Scrapy 2.20, uv, ruff, pytest, pre-commit. Keep `requires-python`, `.python-version` and the Dockerfile base in step. With camoucat, `requires-python` is `>=3.14,<3.15` and playwright stays below 1.63.
+- No lock file in the template. Lower bounds in `template/pyproject.toml.jinja` must be older than the 7-day cooldown (`exclude-newer`) or the generated project will not lock; check this when raising one.
+- Ruff runs from local pre-commit hooks (`uv run ruff`), so the `ruff` dev dependency is the single version source.
+- Spiders use the async `start()` API. Parsers are tested on static HTML and never hit the network.
+- Engine modules (`engines/*.py`) follow one contract: `META`, `SETTINGS`, `DEFAULT`; they never set `DOWNLOADER_MIDDLEWARES`.
 - Templates use only the answers defined in `copier.yml`. Every new question needs a default so `--defaults` keeps working.
-- Never edit `template/uv.lock.jinja` by hand. Regenerate it after any dependency change in `template/pyproject.toml.jinja`.
+- Typography: no em or en dashes, no ellipsis character, no curly quotes, no non-breaking spaces anywhere.
+- Comments only for the why; code and docs in English.
 
 ## Verify a change
 
-Render the template into a temporary directory and run the generated project's checks:
+Render and check the engine sets the change touches; the CI matrix covers `[]`, each single engine and all four:
 
 ```bash
-uvx copier copy --defaults --vcs-ref HEAD . /tmp/render
-cd /tmp/render
-uv sync --locked
-uv run ruff check . && uv run ruff format --check .
-uv run pytest
-uv run scrapy list
-git init -q && git add -A && uv run pre-commit run --all-files
+scripts/verify.sh /tmp/render-none '[]'
+scripts/verify.sh /tmp/render-curl '["curl_cffi"]'
+SMOKE=1 scripts/verify.sh /tmp/render-all '["curl_cffi","playwright","patchright","camoucat"]'
+scripts/docker-check.sh /tmp/render-docker '["playwright"]'
 ```
 
-`--vcs-ref HEAD` includes uncommitted changes of the template.
+`render.sh` refuses destinations outside `/tmp`, `/private/tmp` and `$TMPDIR`, and uses `--vcs-ref HEAD`, so uncommitted template changes are included. The destination folder name becomes the project name. `SMOKE=1` downloads browsers (camoucat is 1.3 GB). Browser engines need `make install` before `make smoke`.
 
-## Regenerate the lock file
+## What `copier update` does (verified with Copier 9.19.1 on this template)
 
-```bash
-uvx copier copy --defaults --vcs-ref HEAD --data project_name=lock-placeholder . /tmp/lock
-(cd /tmp/lock && uv lock --upgrade)
-sed 's/^name = "lock-placeholder"$/name = "{{ project_name }}"/' /tmp/lock/uv.lock > template/uv.lock.jinja
-```
-
-Then run the verification above.
+Rendered with `["playwright"]`, committed, a user spider and a user dependency added, then `copier update --data 'engines=["camoucat"]'`: the user spider and dependency stay, `engines/camoucat.py` appears, `engines/playwright.py` is deleted, and the engine tests, smoke tests, Makefile, Dockerfile, README and CI follow the new engine set. A user dependency that sits next to a changed engine line in `pyproject.toml` ends up inside inline conflict markers (`<<<<<<< before updating`) to resolve by hand, then `make install`. Adding `curl_cffi` to `["playwright"]` updated cleanly and created `clients/`.
 
 ## Commits
 

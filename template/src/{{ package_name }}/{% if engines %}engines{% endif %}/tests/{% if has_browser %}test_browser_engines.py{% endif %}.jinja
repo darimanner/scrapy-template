@@ -1,0 +1,120 @@
+import importlib
+from pathlib import Path
+import tomllib
+from types import ModuleType
+
+import pytest
+{%- if 'patchright' in engines or 'camoucat' in engines %}
+from scrapy.utils.misc import load_object
+{%- endif %}
+
+from {{ package_name }}.engines.browser_options import (
+    launch_options,
+    playwright_proxy,
+)
+
+ENGINES = [
+{%- for name in engines if name != 'curl_cffi' %}
+    "{{ name }}",
+{%- endfor %}
+]
+HANDLER = "scrapy_playwright.handler.ScrapyPlaywrightDownloadHandler"
+PYPROJECT = Path(__file__).parents[4] / "pyproject.toml"
+
+
+def engine(name: str) -> ModuleType:
+    return importlib.import_module(f"{{ package_name }}.engines.{name}")
+
+
+@pytest.mark.parametrize("name", ENGINES)
+def test_meta_requests_the_browser_handler(name: str) -> None:
+    assert engine(name).META == {"download_handler": "browser", "playwright": True}
+
+
+@pytest.mark.parametrize("name", ENGINES)
+def test_settings_register_the_browser_handler(name: str) -> None:
+    assert engine(name).SETTINGS["DOWNLOAD_HANDLERS_BY_NAME"] == {"browser": HANDLER}
+
+
+@pytest.mark.parametrize("name", ENGINES)
+def test_browser_keeps_its_own_headers(name: str) -> None:
+    # The default would replace them with Scrapy's, Proxy-Authorization included.
+    assert engine(name).SETTINGS["PLAYWRIGHT_PROCESS_REQUEST_HEADERS"] is None
+
+
+@pytest.mark.parametrize("name", ENGINES)
+def test_default_makes_every_request_use_the_browser(name: str) -> None:
+    module = engine(name)
+
+    assert module.DEFAULT["ENGINE_DEFAULT_META"] == module.META
+    assert module.SETTINGS.items() <= module.DEFAULT.items()
+
+
+def test_proxy_credentials_are_split_and_decoded() -> None:
+    proxy = playwright_proxy("http://us%40er:p%3Ass@proxy.test:8080")
+
+    assert proxy == {
+        "server": "http://proxy.test:8080",
+        "username": "us@er",
+        "password": "p:ss",
+    }
+
+
+def test_proxy_without_credentials_has_only_a_server() -> None:
+    assert playwright_proxy("socks5://proxy.test:1080") == {
+        "server": "socks5://proxy.test:1080"
+    }
+
+
+def test_no_proxy_means_no_proxy_option() -> None:
+    assert playwright_proxy(None) is None
+    assert launch_options(headless=True, proxy_url=None) == {"headless": True}
+
+
+def test_launch_options_carry_headless_and_proxy() -> None:
+    options = launch_options(headless=False, proxy_url="http://proxy.test:1")
+
+    assert options == {"headless": False, "proxy": {"server": "http://proxy.test:1"}}
+{%- if 'patchright' in engines %}
+
+
+def test_patchright_provider_is_importable() -> None:
+    settings = engine("patchright").SETTINGS
+
+    assert load_object(settings["PLAYWRIGHT_BROWSER_PROVIDER"])
+    assert settings["PLAYWRIGHT_BROWSER_TYPE"] == "chromium"
+{%- endif %}
+{%- if 'camoucat' in engines %}
+
+
+def test_camoucat_provider_is_importable_and_uses_firefox() -> None:
+    settings = engine("camoucat").SETTINGS
+
+    assert load_object(settings["PLAYWRIGHT_BROWSER_PROVIDER"])
+    assert settings["PLAYWRIGHT_BROWSER_TYPE"] == "firefox"
+
+
+def test_camoucat_telemetry_is_off() -> None:
+    assert engine("camoucat").SETTINGS["PLAYWRIGHT_LAUNCH_OPTIONS"]["telemetry"] is False
+
+
+def test_camoucat_resolves_geoip_only_with_a_proxy() -> None:
+    camoucat = engine("camoucat")
+
+    assert camoucat.camoucat_options(headless=True, proxy_url=None)["geoip"] is False
+    with_proxy = camoucat.camoucat_options(headless=True, proxy_url="http://p.test:1")
+    assert with_proxy["geoip"] is True
+
+
+def test_project_is_capped_below_python_3_15() -> None:
+    project = tomllib.loads(PYPROJECT.read_text())["project"]
+
+    assert project["requires-python"] == ">=3.14,<3.15"
+{%- else %}
+
+
+def test_project_is_not_capped_below_python_3_15() -> None:
+    project = tomllib.loads(PYPROJECT.read_text())["project"]
+
+    assert project["requires-python"] == ">=3.14"
+{%- endif %}

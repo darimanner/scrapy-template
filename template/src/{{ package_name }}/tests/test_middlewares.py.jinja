@@ -1,0 +1,89 @@
+from scrapy import Request
+from scrapy.utils.test import get_crawler
+
+from {{ package_name }}.middlewares import EngineDefaultsMiddleware
+
+URL = "https://example.com/"
+PROXY = "http://user:pw@proxy.test:8080"
+BROWSER_META = {"download_handler": "browser", "playwright": True}
+
+
+def test_default_meta_applied() -> None:
+    middleware = EngineDefaultsMiddleware({"impersonate": "chrome"})
+    request = Request(URL)
+
+    middleware.process_request(request)
+
+    assert request.meta["impersonate"] == "chrome"
+
+
+def test_explicit_meta_wins() -> None:
+    middleware = EngineDefaultsMiddleware({"impersonate": "chrome"})
+    request = Request(URL, meta={"impersonate": "firefox"})
+
+    middleware.process_request(request)
+
+    assert request.meta["impersonate"] == "firefox"
+
+
+def test_robots_request_gets_proxy_but_no_engine_meta() -> None:
+    middleware = EngineDefaultsMiddleware(BROWSER_META, proxy_url=PROXY)
+    request = Request(URL, meta={"is_robotstxt_request": True})
+
+    middleware.process_request(request)
+
+    assert "playwright" not in request.meta
+    assert request.meta["proxy"] == PROXY
+
+
+def test_proxy_applied_unless_set() -> None:
+    middleware = EngineDefaultsMiddleware({}, proxy_url=PROXY)
+    plain = Request(URL)
+    own = Request(URL, meta={"proxy": "http://own:1"})
+
+    middleware.process_request(plain)
+    middleware.process_request(own)
+
+    assert plain.meta["proxy"] == PROXY
+    assert own.meta["proxy"] == "http://own:1"
+
+
+def test_browser_requests_get_no_proxy_meta() -> None:
+    # The browser takes its proxy from the launch options, and scrapy-playwright would
+    # forward the resulting Proxy-Authorization header to the site.
+    middleware = EngineDefaultsMiddleware(BROWSER_META, proxy_url=PROXY)
+    defaulted = Request(URL)
+    explicit = Request(URL, meta=dict(BROWSER_META))
+
+    middleware.process_request(defaulted)
+    middleware.process_request(explicit)
+
+    assert "proxy" not in defaulted.meta
+    assert "proxy" not in explicit.meta
+
+
+def test_playwright_flag_without_the_browser_handler_still_gets_the_proxy() -> None:
+    # Such a request goes through a plain or curl handler, never the browser.
+    request = Request(URL, meta={"playwright": True})
+
+    EngineDefaultsMiddleware({}, proxy_url=PROXY).process_request(request)
+
+    assert request.meta["proxy"] == PROXY
+
+
+def test_empty_default_meta_is_noop() -> None:
+    request = Request(URL)
+
+    EngineDefaultsMiddleware({}).process_request(request)
+
+    assert request.meta == {}
+
+
+def test_from_crawler_reads_engine_default_meta() -> None:
+    meta = {"impersonate": "chrome"}
+    crawler = get_crawler(settings_dict={"ENGINE_DEFAULT_META": meta})
+    request = Request(URL)
+
+    EngineDefaultsMiddleware.from_crawler(crawler).process_request(request)
+
+    assert request.meta["impersonate"] == "chrome"

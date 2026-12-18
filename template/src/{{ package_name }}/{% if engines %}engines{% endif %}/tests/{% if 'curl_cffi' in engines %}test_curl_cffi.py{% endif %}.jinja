@@ -1,0 +1,23 @@
+from {{ package_name }}.config.settings import settings
+from {{ package_name }}.engines import curl_cffi
+
+HANDLER = "scrapy_impersonate.ImpersonateDownloadHandler"
+
+
+def test_meta_requests_the_configured_target() -> None:
+    assert curl_cffi.META == {"impersonate": settings.curl.impersonate}
+
+
+def test_settings_register_the_handler_for_http_and_https() -> None:
+    assert curl_cffi.SETTINGS["DOWNLOAD_HANDLERS"] == {"http": HANDLER, "https": HANDLER}
+
+
+def test_scrapy_headers_do_not_override_the_browser_ones() -> None:
+    assert curl_cffi.SETTINGS["USER_AGENT"] is None
+    assert curl_cffi.SETTINGS["DEFAULT_REQUEST_HEADERS"] == {}
+    assert curl_cffi.SETTINGS["ROBOTSTXT_USER_AGENT"] == "*"
+
+
+def test_default_makes_every_request_impersonated() -> None:
+    assert curl_cffi.DEFAULT["ENGINE_DEFAULT_META"] == curl_cffi.META
+    assert curl_cffi.SETTINGS.items() <= curl_cffi.DEFAULT.items()

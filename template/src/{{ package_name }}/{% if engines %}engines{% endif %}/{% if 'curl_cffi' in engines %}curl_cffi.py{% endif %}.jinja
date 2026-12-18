@@ -1,0 +1,29 @@
+"""Impersonate a real browser's TLS and HTTP/2 fingerprint with curl_cffi.
+
+Template-owned: `copier update` rewrites this file, so put per-site tweaks into the
+spider's `custom_settings` or request meta instead of editing it.
+
+Limits worth knowing:
+- Scrapy's own User-Agent and default headers would override the browser ones, so
+  they are switched off for the whole spider (plain requests then carry no User-Agent).
+- DOWNLOAD_MAXSIZE is not enforced. For one request pass
+  `meta={"impersonate_curl_options": {CurlOpt.MAXFILESIZE: n}}`; curl aborts only when
+  the server announces a Content-Length.
+- Requests without the `impersonate` meta silently use Scrapy's plain handler.
+"""
+
+from typing import Any
+
+from {{ package_name }}.config.settings import settings
+
+HANDLER = "scrapy_impersonate.ImpersonateDownloadHandler"
+
+META: dict[str, Any] = {"impersonate": settings.curl.impersonate}
+SETTINGS: dict[str, Any] = {
+    "DOWNLOAD_HANDLERS": {"http": HANDLER, "https": HANDLER},
+    "USER_AGENT": None,
+    "DEFAULT_REQUEST_HEADERS": {},
+    # Without a User-Agent the robots.txt middleware has nothing to match rules against
+    "ROBOTSTXT_USER_AGENT": "*",
+}
+DEFAULT: dict[str, Any] = SETTINGS | {"ENGINE_DEFAULT_META": META}

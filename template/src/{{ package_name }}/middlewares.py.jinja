@@ -1,0 +1,44 @@
+from typing import Any, Self
+
+from scrapy import Request
+from scrapy.crawler import Crawler
+
+from {{ package_name }}.config.settings import settings
+
+
+class EngineDefaultsMiddleware:
+    """Send every request of a spider through its default engine.
+
+    Explicit request meta always wins. robots.txt requests stay on plain HTTP,
+    because Scrapy copies `download_handler` onto them, but still use the proxy so
+    the real IP never reaches the site. Browser requests get no proxy meta: the browser
+    is launched with the proxy instead.
+    """
+
+    def __init__(
+        self, default_meta: dict[str, Any], proxy_url: str | None = None
+    ) -> None:
+        self.default_meta = default_meta
+        self.proxy_url = proxy_url
+
+    @classmethod
+    def from_crawler(cls, crawler: Crawler) -> Self:
+        proxy = settings.proxy.url
+        return cls(
+            crawler.settings.getdict("ENGINE_DEFAULT_META"),
+            proxy.get_secret_value() if proxy else None,
+        )
+
+    def process_request(self, request: Request) -> None:
+        if not request.meta.get("is_robotstxt_request"):
+            for key, value in self.default_meta.items():
+                request.meta.setdefault(key, value)
+        if self.proxy_url and not self._uses_browser(request):
+            request.meta.setdefault("proxy", self.proxy_url)
+
+    @staticmethod
+    def _uses_browser(request: Request) -> bool:
+        # `playwright` alone does nothing: the browser handler is reached by name
+        return request.meta.get("download_handler") == "browser" and bool(
+            request.meta.get("playwright")
+        )

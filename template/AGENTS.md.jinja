@@ -1,0 +1,53 @@
+# AGENTS.md
+
+{{ project_name }}: Scrapy scrapers on Python 3.14, uv, ruff and pytest. Run everything from the project root.
+
+## Layout
+
+- `src/{{ package_name }}/settings.py`: the module Scrapy reads; maps `config/settings.py` (env and `.env`, groups as `GROUP__FIELD`) to Scrapy settings
+- `src/{{ package_name }}/spiders/<site>/`: `spider.py`, `parsers.py`, `items.py`, `tests/` with `fixtures/`
+- `src/{{ package_name }}/main.py`: the entry point (`uv run {{ project_name }} <spider>`, `--list`, `-s KEY=VALUE`); the project does not rely on `scrapy crawl`
+- `src/{{ package_name }}/logger.py`: structlog setup (`logger`, `setup_logging`), template-owned; in any module `from {{ package_name }}.logger import logger`, then `logger.info("event", key=value)`; logs go to stderr as JSON, never `print`
+- `src/{{ package_name }}/middlewares.py`: `EngineDefaultsMiddleware`, template-owned
+{%- if engines %}
+- `src/{{ package_name }}/engines/`: one module per engine, template-owned
+{%- endif %}
+{%- if 'curl_cffi' in engines %}
+- `src/{{ package_name }}/clients/curl.py`: `CurlClient`, for requests outside the Scrapy scheduler
+{%- endif %}
+- `tests/smoke/`: smoke checks on a local server, run by `make smoke`
+- `data/<spider>/<time>.jsonl`: output of every run, git-ignored
+
+## Commands
+
+- `make install`: dependencies, {% if has_browser %}browsers, {% endif %}hooks
+- `make new NAME=<site> URL=<url>`: scaffold a site; `make fixture SPIDER=<site> NAME=<page> URL=<url>`: save a page
+- `make run SPIDER=<site>`, `make test`, `make smoke`, `make check`
+
+## Rules
+
+- Spiders use `async def start()` and `async def` callbacks. `await` a request for a single dependency; `yield` requests when crawling.
+- Parsers take a `Response`, return items or URLs and are tested on saved HTML in `fixtures/`. Tests never use the network.
+- New sites come from `make new`; names are lowercase identifiers up to 20 characters.
+{%- if engines %}
+- `engines/*.py` and `middlewares.py` are template-owned and rewritten by `copier update`. Site tweaks go into the spider's `custom_settings` or request meta. Change engines with `uvx copier update --data 'engines=[...]'`, never by deleting files.
+- A spider selects an engine with `custom_settings = <engine>.DEFAULT` (every request) or `<engine>.SETTINGS` plus `meta=<engine>.META` (per request). Without the meta a request silently uses plain Scrapy.
+{%- endif %}
+{%- if has_browser %}
+- At most one browser engine per spider. Browsers keep their own headers and take the proxy from launch options.
+{%- endif %}
+{%- if 'curl_cffi' in engines %}
+- curl_cffi spiders send no Scrapy `User-Agent`; `DOWNLOAD_MAXSIZE` is not enforced for them.
+{%- endif %}
+- Configuration goes through `config/settings.py` and `.env.example`; add a variable to both. A proxy URL is a secret: never log it.
+- Scrapy exits with code 0 when requests fail, so checks assert on scraped items.
+- `uv.lock` is committed and CI installs with `uv sync --locked`. Never edit it by hand; use `uv add`, `uv lock`. `exclude-newer = "7 days"` in `pyproject.toml` is a deliberate cooldown: exempt one package with `exclude-newer-package`, not by removing it.
+- Ruff runs from local pre-commit hooks (`uv run ruff`): the `ruff` dev dependency is the only version to bump.
+- Comments only for the why. Type hints everywhere.
+
+## Verify a change
+
+```bash
+make check && make test
+make smoke   # when settings, engines or middlewares changed
+```

@@ -1,0 +1,50 @@
+PKG := {{ package_name }}
+
+.PHONY: install{% if has_browser %} system-deps{% endif %} new fixture test smoke run check
+
+install:
+	@git rev-parse --git-dir >/dev/null 2>&1 || { git init -q && git add -A; }
+	uv sync
+{%- if 'playwright' in engines %}
+	uv run playwright install chromium
+{%- endif %}
+{%- if 'patchright' in engines %}
+	uv run patchright install chromium
+{%- endif %}
+{%- if 'camoucat' in engines %}
+	uv run camoucat fetch
+{%- endif %}
+	uv run pre-commit install
+{% if has_browser %}
+# Linux only, needs sudo: the system libraries the selected browsers need (CI, fresh servers)
+system-deps:
+	uv run playwright install-deps{% if 'playwright' in engines or 'patchright' in engines %} chromium{% endif %}{% if 'camoucat' in engines %} firefox{% endif %}
+{% endif %}
+# make new NAME=<site> URL=<start url>
+# Variables are read from the environment ($$NAME) so no value is parsed by the shell.
+new:
+	@test -n "$$NAME" -a -n "$$URL" || { echo "usage: make new NAME=<site> URL=<start url>"; exit 1; }
+	uv run python scripts/new_site.py "$$NAME" "$$URL"
+
+# make fixture SPIDER=<site> NAME=<page> URL=<page url>: saved through the spider's own
+# settings, and kept only when the download produced something
+fixture:
+	@test -n "$$SPIDER" -a -n "$$NAME" -a -n "$$URL" || { echo "usage: make fixture SPIDER=<site> NAME=<page> URL=<page url>"; exit 1; }
+	@target="src/$(PKG)/spiders/$$SPIDER/tests/fixtures/$$NAME.html"; \
+	uv run scrapy fetch --nolog --spider="$$SPIDER" "$$URL" > "$$target.tmp"; \
+	if [ -s "$$target.tmp" ]; then mv "$$target.tmp" "$$target"; echo "saved $$target"; \
+	else rm -f "$$target.tmp"; echo "fetch produced nothing, $$target left as it was" >&2; exit 1; fi
+
+test:
+	uv run pytest
+
+smoke:
+	uv run pytest -m smoke tests/smoke
+
+# make run SPIDER=<site>: writes data/<site>/<time>.jsonl
+run:
+	@test -n "$$SPIDER" || { echo "usage: make run SPIDER=<site>"; exit 1; }
+	uv run {{ project_name }} "$$SPIDER"
+
+check:
+	uv run pre-commit run --all-files

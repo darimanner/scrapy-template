@@ -1,24 +1,65 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
 [project]
 name = "{{ project_name }}"
 version = "0.1.0"
 description = {{ description | tojson }}
 authors = [{ name = {{ author_name | tojson }}, email = {{ author_email | tojson }} }]
 readme = "README.md"
-requires-python = ">=3.14"
+requires-python = "{{ '>=3.14,<3.15' if 'camoucat' in engines else '>=3.14' }}"
 dependencies = [
-    "scrapy>=2.19.0",
+{%- if 'camoucat' in engines %}
+    "camoucat[geoip]>=0.5.12",
+{%- endif %}
+{%- if 'curl_cffi' in engines %}
+    "curl-cffi>=0.17.1",
+{%- endif %}
+{%- if 'patchright' in engines %}
+    "patchright>=1.64",
+{%- endif %}
+{%- if 'playwright' in engines %}
+    "playwright>=1.62",
+{%- endif %}
+    "pydantic-settings>=2.10",
+    "scrapy>=2.20.0",
+{%- if 'curl_cffi' in engines %}
+    "scrapy-impersonate>=1.11.0",
+{%- endif %}
+{%- if has_browser %}
+    "scrapy-playwright>=0.0.48",
+{%- endif %}
+    "structlog>=25.5.0",
 ]
+
+[project.scripts]
+{{ project_name }} = "{{ package_name }}.main:main"
 
 [dependency-groups]
 dev = [
     "pre-commit>=4.7.0",
     "pytest>=9.1.1",
-    "ruff>=0.17.2",
+    "ruff>=0.17.7",
 ]
 
+[tool.hatch.build.targets.wheel]
+packages = ["src/{{ package_name }}"]
+
+[tool.uv]
+required-version = ">=0.9"
+exclude-newer = "7 days"
+{%- if 'camoucat' in engines %}
+# shortcut: camoucat, camoucore and myuri (camoucore's exact pin) are all newer than the
+# cooldown window and do not resolve without it; drop this line once they are 7 days old
+# (after 2026-12-22).
+exclude-newer-package = { camoucat = false, camoucore = false, myuri = false }
+{%- endif %}
+
 [tool.pytest.ini_options]
-pythonpath = ["."]
-testpaths = ["tests"]
+testpaths = ["src", "tests"]
+addopts = "--import-mode=importlib -m 'not smoke'"
+markers = ["smoke: crawls a local site with a real engine, run with `make smoke`"]
 
 [tool.ruff]
 line-length = 90
@@ -45,8 +86,9 @@ ignore = ["ANN401"]
 
 [tool.ruff.lint.per-file-ignores]
 "**/__init__.py" = ["F401"]
-"src/spiders/**" = ["RUF012"]
-"tests/**" = ["S101"]
+"src/{{ package_name }}/spiders/**" = ["RUF012"]
+"**/tests/**" = ["S101"]
+"scripts/**" = ["T20"]
 
 [tool.ruff.lint.mccabe]
 max-complexity = 8
@@ -54,4 +96,4 @@ max-complexity = 8
 [tool.ruff.lint.isort]
 combine-as-imports = true
 force-sort-within-sections = true
-known-first-party = ["src"]
+known-first-party = ["{{ package_name }}"]

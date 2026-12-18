@@ -1,0 +1,67 @@
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+import pytest
+
+from {{ package_name }}.main import load_settings, main
+
+ROOT = Path(__file__).parents[3]
+
+
+def test_list_prints_the_spider_names(capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["--list"]) == 0
+
+    assert "quotes" in capsys.readouterr().out.split()
+
+
+def test_unknown_spider_is_refused_with_the_available_names(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit) as exit_info:
+        main(["nope"])
+
+    assert exit_info.value.code == 2
+    err = capsys.readouterr().err
+    assert "nope" in err
+    assert "quotes" in err
+
+
+def test_no_spider_is_refused() -> None:
+    with pytest.raises(SystemExit) as exit_info:
+        main([])
+
+    assert exit_info.value.code == 2
+
+
+def test_a_setting_override_needs_key_and_value() -> None:
+    with pytest.raises(SystemExit) as exit_info:
+        main(["quotes", "-s", "NOEQUALS"])
+
+    assert exit_info.value.code == 2
+
+
+def test_setting_overrides_win_over_the_project() -> None:
+    settings = load_settings(["DOWNLOAD_DELAY=7"])
+
+    assert settings.getfloat("DOWNLOAD_DELAY") == 7
+    assert settings.get("BOT_NAME")
+
+
+def test_the_entry_point_runs_a_spider_and_keeps_stdout_clean() -> None:
+    # A dead local proxy makes every request fail at once, so no network is touched
+    env = os.environ | {"PROXY__URL": "http://127.0.0.1:9", "CACHE__ENABLED": "false"}
+    result = subprocess.run(
+        [sys.executable, "-m", "{{ package_name }}.main", "quotes", "-s", "RETRY_TIMES=0"],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    assert result.stdout == ""
+    events = [json.loads(line) for line in result.stderr.splitlines()]
+    assert any(event["event"].startswith("Spider closed") for event in events)

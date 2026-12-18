@@ -1,0 +1,52 @@
+"""Spider for the smoke tests, configured through SMOKE_ENGINE and SMOKE_URL.
+
+SMOKE_ENGINE is `plain`, an engine name, or `<default>+<on-demand>`: the first engine
+serves every request, the second only the requests that carry its META.
+"""
+
+from collections.abc import AsyncIterator
+from importlib import import_module
+import os
+from typing import Any
+
+import scrapy
+from scrapy.http import Response
+
+ENGINE = os.environ.get("SMOKE_ENGINE", "plain")
+URL = os.environ.get("SMOKE_URL", "http://127.0.0.1:1/")
+
+
+def engine(name: str) -> Any:
+    return import_module(f"{{ package_name }}.engines.{name}")
+
+
+def settings_for(spec: str) -> dict[str, Any]:
+    if spec == "plain":
+        return {}
+    default, _, on_demand = spec.partition("+")
+    settings = dict(engine(default).DEFAULT)
+    if on_demand:
+        settings |= engine(on_demand).SETTINGS
+    return settings
+
+
+class SmokeSpider(scrapy.Spider):
+    name = "smoke"
+    custom_settings = settings_for(ENGINE)
+
+    async def start(self) -> AsyncIterator[scrapy.Request]:
+        yield scrapy.Request(URL, dont_filter=True)
+        _, _, on_demand = ENGINE.partition("+")
+        if on_demand:
+            yield scrapy.Request(URL, meta=engine(on_demand).META, dont_filter=True)
+
+    async def parse(self, response: Response) -> AsyncIterator[dict[str, object]]:
+        page = scrapy.Selector(text=response.text)
+        # Browsers wrap a JSON body in <pre>, plain engines return it as is
+        text = page.css("#out::text").get() or page.xpath("string(//body)").get("")
+        yield {
+            "text": text.strip(),
+            "env": page.css("#env::text").get(default=""),
+            "impersonated": "impersonate" in response.flags,
+            "browser": bool(response.request and response.request.meta.get("playwright")),
+        }

@@ -1,0 +1,36 @@
+from {{ package_name }}.config.settings import settings as config
+from {{ package_name }}.logger import setup_logging
+
+setup_logging(config.logger.level, debug=config.logger.debug)
+
+BOT_NAME = "{{ project_name }}"
+
+SPIDER_MODULES = ["{{ package_name }}.spiders"]
+NEWSPIDER_MODULE = "{{ package_name }}.spiders"
+
+ROBOTSTXT_OBEY = config.scraper.robotstxt_obey
+CONCURRENT_REQUESTS = config.scraper.concurrent_requests
+CONCURRENT_REQUESTS_PER_DOMAIN = config.scraper.concurrent_requests_per_domain
+DOWNLOAD_DELAY = config.scraper.download_delay
+DOWNLOAD_TIMEOUT = config.scraper.download_timeout
+RETRY_TIMES = config.scraper.retry_times
+
+# setup_logging above owns the handler and the level (LOGGER__LEVEL, not -s LOG_LEVEL)
+LOG_INSTALL_ROOT_HANDLER = False
+
+HTTPCACHE_ENABLED = config.cache.enabled
+HTTPCACHE_DIR = config.cache.dir
+HTTPCACHE_EXPIRATION_SECS = config.cache.expiration_secs
+
+DOWNLOADER_MIDDLEWARES = {
+    "{{ package_name }}.middlewares.EngineDefaultsMiddleware": 50,
+}
+ENGINE_DEFAULT_META: dict[str, object] = {}
+
+# An empty OUTPUT__FEED_URI turns the default feed off, useful together with -O
+FEEDS = (
+    {config.output.feed_uri: {"format": "jsonlines"}} if config.output.feed_uri else {}
+)
+FEED_MODE = "create"
+FEED_STORE_EMPTY = False
+FEED_EXPORT_ENCODING = "utf-8"

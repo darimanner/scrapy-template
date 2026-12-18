@@ -1,0 +1,89 @@
+from asyncio import sleep
+from types import TracebackType
+from typing import Any, Self
+from urllib.parse import urlsplit
+
+from curl_cffi.requests import AsyncSession, Response, RetryStrategy
+
+from {{ package_name }}.config.settings import Settings, settings
+from {{ package_name }}.logger import logger
+
+RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
+MAX_RETRY_AFTER = 60
+
+
+class CurlClient:
+    """Async curl_cffi client for calls outside the Scrapy scheduler.
+
+    It bypasses Scrapy's stats, throttling, robots.txt and cache: crawl pages with
+    spiders and use this for tokens, side APIs and one-off checks. Network errors are
+    retried by curl_cffi, HTTP 429/5xx by `request`, which returns the last response
+    and never raises on status.
+
+    Retries assume idempotent requests: a POST that timed out or got a 5xx is sent again,
+    up to (retry_count + 1) squared times in the worst case, because both layers retry.
+    For a non-idempotent call use retry_count=0 or `client.session` directly, and pass
+    bodies as bytes or dicts so a retry can resend them. Use it inside `async with`,
+    once: the session is closed on exit and cannot be reopened.
+    """
+
+    def __init__(self, config: Settings = settings) -> None:
+        curl = config.curl
+        proxy = config.proxy.url
+        self._retry_count = curl.retry_count
+        self._retry_delay = curl.retry_delay
+        self._exponential = curl.retry_backoff == "exponential"
+        self.session = AsyncSession(
+            impersonate=curl.impersonate,
+            proxy=proxy.get_secret_value() if proxy else None,
+            timeout=curl.timeout,
+            max_clients=curl.max_clients,
+            retry=RetryStrategy(
+                count=curl.retry_count,
+                delay=curl.retry_delay,
+                backoff=curl.retry_backoff,
+            ),
+        )
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        await self.session.close()
+
+    async def request(self, method: str, url: str, **kwargs: Any) -> Response:
+        if urlsplit(url).scheme not in ("http", "https"):
+            raise ValueError(f"CurlClient only fetches http(s) URLs, got {url!r}")
+        response = await self.session.request(method, url, **kwargs)
+        for attempt in range(self._retry_count):
+            if response.status_code not in RETRY_STATUSES:
+                break
+            wait = self._wait(attempt, response)
+            logger.warning(
+                "curl_retry",
+                url=url,
+                status=response.status_code,
+                attempt=attempt + 1,
+                wait=wait,
+            )
+            await sleep(wait)
+            response = await self.session.request(method, url, **kwargs)
+        return response
+
+    async def get(self, url: str, **kwargs: Any) -> Response:
+        return await self.request("GET", url, **kwargs)
+
+    async def post(self, url: str, **kwargs: Any) -> Response:
+        return await self.request("POST", url, **kwargs)
+
+    def _wait(self, attempt: int, response: Response) -> float:
+        retry_after = response.headers.get("Retry-After", "")
+        if retry_after.isascii() and retry_after.isdigit():
+            return min(int(retry_after), MAX_RETRY_AFTER)
+        factor = 2**attempt if self._exponential else attempt + 1
+        return self._retry_delay * factor
