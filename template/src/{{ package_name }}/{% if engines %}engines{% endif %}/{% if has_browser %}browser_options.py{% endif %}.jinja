@@ -1,0 +1,36 @@
+"""Launch options shared by the browser engines. Template-owned, do not edit."""
+
+from typing import Any
+from urllib.parse import unquote, urlsplit
+
+from {{ package_name }}.config.settings import settings
+
+
+def playwright_proxy(url: str | None) -> dict[str, str] | None:
+    """Split a proxy URL into Playwright's proxy dict, credentials kept separate."""
+    if not url:
+        return None
+    parts = urlsplit(url)
+    port = f":{parts.port}" if parts.port else ""
+    proxy = {"server": f"{parts.scheme}://{parts.hostname}{port}"}
+    if parts.username:
+        proxy["username"] = unquote(parts.username)
+    if parts.password:
+        proxy["password"] = unquote(parts.password)
+    return proxy
+
+
+def launch_options(headless: bool, proxy_url: str | None) -> dict[str, Any]:
+    options: dict[str, Any] = {"headless": headless}
+    if proxy := playwright_proxy(proxy_url):
+        options["proxy"] = proxy
+    return options
+
+
+def configured_proxy_url() -> str | None:
+    proxy = settings.proxy.url
+    return proxy.get_secret_value() if proxy else None
+
+
+def configured_launch_options() -> dict[str, Any]:
+    return launch_options(settings.browser.headless, configured_proxy_url())

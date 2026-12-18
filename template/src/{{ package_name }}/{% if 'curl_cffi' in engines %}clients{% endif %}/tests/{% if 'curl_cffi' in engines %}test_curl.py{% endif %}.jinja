@@ -1,0 +1,164 @@
+import asyncio
+from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import threading
+
+from curl_cffi.requests import AsyncSession
+import pytest
+from structlog.testing import capture_logs
+
+from {{ package_name }}.clients import curl as curl_module
+from {{ package_name }}.clients.curl import CurlClient
+from {{ package_name }}.config.settings import Settings
+
+
+class Script:
+    """Answers each request with the next scripted (status, headers) pair."""
+
+    def __init__(self, replies: list[tuple[int, dict[str, str]]]) -> None:
+        self.replies = replies
+        self.hits = 0
+
+    def handler(self) -> type[BaseHTTPRequestHandler]:
+        script = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                last = len(script.replies) - 1
+                status, headers = script.replies[min(script.hits, last)]
+                script.hits += 1
+                self.send_response(status)
+                for key, value in headers.items():
+                    self.send_header(key, value)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"ok")
+
+            def log_message(self, *args: object) -> None:
+                pass
+
+        return Handler
+
+
+def serve(script: Script) -> Iterator[str]:
+    server = HTTPServer(("127.0.0.1", 0), script.handler())
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_port}/"
+    server.shutdown()
+
+
+@pytest.fixture
+def config() -> Settings:
+    # Ignore the developer's .env: a real proxy there would swallow the local test server
+    settings = Settings(_env_file=None)
+    settings.proxy.url = None
+    settings.curl.retry_delay = 0
+    settings.curl.retry_count = 2
+    return settings
+
+
+async def fetch(config: Settings, url: str) -> int:
+    async with CurlClient(config) as client:
+        return (await client.get(url)).status_code
+
+
+def test_client_retries_503_then_200(config: Settings) -> None:
+    script = Script([(503, {}), (200, {})])
+
+    for url in serve(script):
+        assert asyncio.run(fetch(config, url)) == 200
+
+    assert script.hits == 2
+
+
+def test_a_status_retry_is_logged(config: Settings) -> None:
+    script = Script([(503, {}), (200, {})])
+
+    with capture_logs() as logs:
+        for url in serve(script):
+            asyncio.run(fetch(config, url))
+
+    (retry,) = [entry for entry in logs if entry["event"] == "curl_retry"]
+    assert (retry["status"], retry["attempt"], retry["log_level"]) == (503, 1, "warning")
+
+
+def test_client_honours_retry_after(
+    config: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    waits: list[float] = []
+
+    async def fake_sleep(seconds: float) -> None:
+        waits.append(seconds)
+
+    monkeypatch.setattr(curl_module, "sleep", fake_sleep)
+    script = Script([(429, {"Retry-After": "2"}), (200, {})])
+
+    for url in serve(script):
+        assert asyncio.run(fetch(config, url)) == 200
+
+    assert waits == [2]
+
+
+def test_retry_after_is_capped(config: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
+    waits: list[float] = []
+
+    async def fake_sleep(seconds: float) -> None:
+        waits.append(seconds)
+
+    monkeypatch.setattr(curl_module, "sleep", fake_sleep)
+    script = Script([(503, {"Retry-After": "3600"}), (200, {})])
+
+    for url in serve(script):
+        asyncio.run(fetch(config, url))
+
+    assert waits == [curl_module.MAX_RETRY_AFTER]
+
+
+def test_non_ascii_retry_after_falls_back_to_the_backoff(
+    config: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    waits: list[float] = []
+
+    async def fake_sleep(seconds: float) -> None:
+        waits.append(seconds)
+
+    monkeypatch.setattr(curl_module, "sleep", fake_sleep)
+    config.curl.retry_delay = 0.25
+    script = Script([(503, {"Retry-After": "\u00b2"}), (200, {})])
+
+    for url in serve(script):
+        assert asyncio.run(fetch(config, url)) == 200
+
+    assert waits == [0.25]
+
+
+@pytest.mark.parametrize("url", ["file:///etc/hosts", "ftp://example.com/x", "/relative"])
+def test_only_http_urls_are_accepted(config: Settings, url: str) -> None:
+    with pytest.raises(ValueError, match="http"):
+        asyncio.run(fetch(config, url))
+
+
+def test_client_returns_last_response_after_exhausting_retries(config: Settings) -> None:
+    script = Script([(503, {})])
+
+    for url in serve(script):
+        assert asyncio.run(fetch(config, url)) == 503
+
+    assert script.hits == config.curl.retry_count + 1
+
+
+def test_non_retryable_status_is_returned_at_once(config: Settings) -> None:
+    script = Script([(404, {})])
+
+    for url in serve(script):
+        assert asyncio.run(fetch(config, url)) == 404
+
+    assert script.hits == 1
+
+
+def test_session_is_exposed(config: Settings) -> None:
+    async def check() -> bool:
+        async with CurlClient(config) as client:
+            return isinstance(client.session, AsyncSession)
+
+    assert asyncio.run(check())

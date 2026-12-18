@@ -1,0 +1,62 @@
+"""Patched Chromium (Patchright) through scrapy-playwright's browser provider.
+
+Template-owned: `copier update` rewrites this file, so put per-site tweaks into the
+spider's `custom_settings` or request meta instead of editing it.
+
+Limits worth knowing:
+- Requests without META (`download_handler: "browser"` and `playwright: True`) silently
+  use plain HTTP; `playwright: True` alone is not enough.
+- The browser keeps its own headers (PLAYWRIGHT_PROCESS_REQUEST_HEADERS is None):
+  headers set on a Scrapy request are not forwarded, and the proxy comes from the
+  launch options.
+- One browser engine per spider: PLAYWRIGHT_BROWSER_PROVIDER is a single setting.
+"""
+
+from contextlib import AsyncExitStack
+from typing import TYPE_CHECKING, Any
+
+from scrapy_playwright.handler import Config
+
+from {{ package_name }}.config.settings import settings
+from {{ package_name }}.engines.browser_options import configured_launch_options
+
+if TYPE_CHECKING:
+    from patchright.async_api import Browser, BrowserContext, BrowserType
+
+
+class PatchrightBrowserProvider:
+    def __init__(self, config: Config) -> None:
+        self.config = config
+        self.stack = AsyncExitStack()
+        self.browser_type: BrowserType
+
+    async def start(self) -> None:
+        from patchright.async_api import async_playwright
+
+        patchright = await self.stack.enter_async_context(async_playwright())
+        self.browser_type = patchright.chromium
+
+    async def launch_browser(self) -> Browser:
+        return await self.browser_type.launch(**self.config.launch_options)
+
+    async def launch_persistent_context(
+        self, context_kwargs: dict[str, Any]
+    ) -> BrowserContext:
+        return await self.browser_type.launch_persistent_context(**context_kwargs)
+
+    async def close(self) -> None:
+        await self.stack.aclose()
+
+
+HANDLER = "scrapy_playwright.handler.ScrapyPlaywrightDownloadHandler"
+
+META: dict[str, Any] = {"download_handler": "browser", "playwright": True}
+SETTINGS: dict[str, Any] = {
+    "DOWNLOAD_HANDLERS_BY_NAME": {"browser": HANDLER},
+    "PLAYWRIGHT_BROWSER_PROVIDER": f"{__name__}.PatchrightBrowserProvider",
+    "PLAYWRIGHT_BROWSER_TYPE": "chromium",
+    "PLAYWRIGHT_LAUNCH_OPTIONS": configured_launch_options(),
+    "PLAYWRIGHT_DEFAULT_NAVIGATION_TIMEOUT": settings.browser.navigation_timeout_ms,
+    "PLAYWRIGHT_PROCESS_REQUEST_HEADERS": None,
+}
+DEFAULT: dict[str, Any] = SETTINGS | {"ENGINE_DEFAULT_META": META}
