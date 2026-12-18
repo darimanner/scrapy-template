@@ -18,7 +18,7 @@ WORKDIR /app
 {% endif -%}
 USER app
 
-# Dependencies and browsers come before the source, so editing a spider reinstalls neither
+# Dependencies{% if has_browser %} and browsers{% endif %} come before the source, so editing a spider does not reinstall them
 COPY --chown=app:app pyproject.toml uv.lock ./
 RUN uv sync --locked --no-dev --no-install-project
 {%- if has_browser %}
@@ -48,5 +48,5 @@ COPY --chown=app:app README.md scrapy.cfg ./
 COPY --chown=app:app src ./src
 RUN uv sync --locked --no-dev
 
-ENTRYPOINT ["scrapy"]
-CMD ["list"]
+ENTRYPOINT ["{{ project_name }}"]
+CMD ["--list"]

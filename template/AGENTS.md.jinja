@@ -6,7 +6,8 @@
 
 - `src/{{ package_name }}/settings.py`: the module Scrapy reads; maps `config/settings.py` (env and `.env`, groups as `GROUP__FIELD`) to Scrapy settings
 - `src/{{ package_name }}/spiders/<site>/`: `spider.py`, `parsers.py`, `items.py`, `tests/` with `fixtures/`
-- `src/{{ package_name }}/logger.py`: structlog setup (`log`, `setup_logging`), template-owned; logs go to stderr as JSON, never `print`
+- `src/{{ package_name }}/main.py`: the entry point (`uv run {{ project_name }} <spider>`, `--list`, `-s KEY=VALUE`); the project does not rely on `scrapy crawl`
+- `src/{{ package_name }}/logger.py`: structlog setup (`logger`, `setup_logging`), template-owned; in any module `from {{ package_name }}.logger import logger`, then `logger.info("event", key=value)`; logs go to stderr as JSON, never `print`
 - `src/{{ package_name }}/middlewares.py`: `EngineDefaultsMiddleware`, template-owned
 {%- if engines %}
 - `src/{{ package_name }}/engines/`: one module per engine, template-owned
@@ -41,7 +42,7 @@
 - Configuration goes through `config/settings.py` and `.env.example`; add a variable to both. A proxy URL is a secret: never log it.
 - Scrapy exits with code 0 when requests fail, so checks assert on scraped items.
 - `uv.lock` is committed and CI installs with `uv sync --locked`. Never edit it by hand; use `uv add`, `uv lock`. `exclude-newer = "7 days"` in `pyproject.toml` is a deliberate cooldown: exempt one package with `exclude-newer-package`, not by removing it.
-- Ruff runs from local pre-commit hooks (`uv run --frozen ruff`): the `ruff` dev dependency is the only version to bump.
+- Ruff runs from local pre-commit hooks (`uv run ruff`): the `ruff` dev dependency is the only version to bump.
 - Comments only for the why. Type hints everywhere.
 
 ## Verify a change

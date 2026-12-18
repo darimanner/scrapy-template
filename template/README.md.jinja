@@ -18,16 +18,20 @@ cp .env.example .env   # optional, every value has a default
 `make install` runs `uv sync`, {% if has_browser %}downloads the browsers of the selected engines, {% endif %}and installs the pre-commit hooks. Run every command from the project root: `.env` and `data/` are resolved against the current directory.
 {%- if has_browser %}
 
-On a bare Linux machine run `make system-deps` first (it needs root): it installs the system libraries the browsers link against. macOS needs nothing.
+On a bare Linux machine run `make system-deps` first (it asks for sudo itself, do not prefix it with `sudo`): it installs the system libraries the browsers link against. macOS needs nothing.
 {%- endif %}
 
 ## Run
 
 ```bash
 make run SPIDER=quotes
+# the same without make; several spiders run together in one process
+uv run {{ project_name }} quotes
+uv run {{ project_name }} --list
+uv run {{ project_name }} quotes -s DOWNLOAD_DELAY=2
 ```
 
-Every run writes a new file, `data/<spider>/<time>.jsonl` (set `OUTPUT__FEED_URI` to change it, or leave it empty to turn the default feed off). `scrapy crawl <spider> -O file.json` adds a second feed next to it. `data/` is git-ignored; to hand the result over, zip that folder.
+The entry point is `src/{{ package_name }}/main.py`: it loads the project settings and starts the spiders you name, so no `scrapy` command is needed (`scrapy crawl` still works, and `make fixture` uses `scrapy fetch`). Every run writes a new file, `data/<spider>/<time>.jsonl` (set `OUTPUT__FEED_URI` to change it, or leave it empty to turn the default feed off). `scrapy crawl <spider> -O file.json` adds a second feed next to it. `data/` is git-ignored; to hand the result over, zip that folder.
 
 ## Add a site
 
@@ -135,16 +139,16 @@ Scrapy runs on Twisted's asyncio reactor, so spiders are plain `async` code: `as
 
 ## Configuration
 
-Settings come from environment variables and `.env`, grouped as `GROUP__FIELD`; see `.env.example` for every variable and its default. `src/{{ package_name }}/settings.py` maps them to Scrapy settings, and `-s KEY=VALUE` or a spider's `custom_settings` still override them. An invalid value stops the run with the variable's name and without echoing secrets. The proxy URL, credentials included, goes into `PROXY__URL` and is used by every engine{% if 'curl_cffi' in engines %} and by `CurlClient`{% endif %}.
+Settings come from environment variables and `.env`, grouped as `GROUP__FIELD`; see `.env.example` for every variable and its default. `src/{{ package_name }}/settings.py` maps them to Scrapy settings, and `-s KEY=VALUE` or a spider's `custom_settings` still override them (logging excepted, see below). An invalid value stops the run with the variable's name and without echoing secrets. The proxy URL, credentials included, goes into `PROXY__URL` and is used by every engine{% if 'curl_cffi' in engines %} and by `CurlClient`{% endif %}.
 
 ## Logging
 
-Everything is logged through [structlog](https://www.structlog.org/): Scrapy, Twisted and library logs share one renderer with your own. Output is JSON on stderr (stdout stays free for `-O -:json`); `LOGGER__DEBUG=true` switches to a console view, and `LOGGER__LEVEL` sets the level (`-s LOG_LEVEL` has no effect). Keys such as `password`, `token`, `cookie` and `proxy`, and `user:pass@` inside any URL, are masked.
+Everything is logged through [structlog](https://www.structlog.org/): Scrapy, Twisted and library logs share one renderer with your own. Output is JSON on stderr (stdout stays free for data); `LOGGER__DEBUG=true` switches to a console view, and `LOGGER__LEVEL` sets the level. Scrapy's own log switches (`-s LOG_LEVEL`, `--logfile`, `--nolog`, `-L`) have no effect; redirect stderr to write a file. Event keys such as `password`, `token`, `cookie` and `proxy` (also inside dicts and lists), and `user:pass@` inside any string, are masked. Objects such as a `Request` are printed as they are, so log their fields instead.
 
 ```python
-from {{ package_name }}.logger import log
+from {{ package_name }}.logger import logger
 
-log.info("page_parsed", url=response.url, items=len(items))
+logger.info("page_parsed", url=response.url, items=len(items))
 ```
 
 In a standalone script call `setup_logging(level, debug=False)` from the same module first; without it structlog prints a console view to stdout.
@@ -181,13 +185,13 @@ The camoucat release chain is younger than the window at the time of writing, so
 ```bash
 docker build -t {{ project_name }} .
 touch .env   # --env-file fails when the file is missing; empty means all defaults
-docker run --rm --env-file .env -v "$PWD/data:/app/data" {{ project_name }} crawl quotes
+docker run --rm --env-file .env -v "$PWD/data:/app/data" {{ project_name }} quotes
 ```
 
 The image runs as user 1000, so create `data/` for it first: `mkdir -p data && chown 1000:1000 data`. Without that the run still exits 0 and reports scraped items, but the feed cannot write them (look for `PermissionError` in the log). `--env-file` takes values literally: no quotes around them and no inline comments. The default command is `scrapy list`. For scheduled runs use cron or a systemd timer on the host:
 
 ```cron
-0 3 * * * cd /srv/{{ project_name }} && docker run --rm --env-file .env -v "$PWD/data:/app/data" {{ project_name }} crawl quotes
+0 3 * * * cd /srv/{{ project_name }} && docker run --rm --env-file .env -v "$PWD/data:/app/data" {{ project_name }} quotes
 ```
 
 ## Template updates

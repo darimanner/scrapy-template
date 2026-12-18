@@ -11,7 +11,7 @@ tag=scraper-check
 cd "$dest"
 uv lock
 docker build -t "$tag" .
-docker run --rm "$tag" list | grep -qx quotes
+docker run --rm "$tag" --list | grep -qx quotes
 # .dockerignore keeps tests out of the image, so mount them
 docker run --rm --user app \
   -v "$PWD/tests:/app/tests:ro" -v "$PWD/conftest.py:/app/conftest.py:ro" \

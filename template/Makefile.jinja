@@ -44,7 +44,7 @@ smoke:
 # make run SPIDER=<site>: writes data/<site>/<time>.jsonl
 run:
 	@test -n "$$SPIDER" || { echo "usage: make run SPIDER=<site>"; exit 1; }
-	uv run scrapy crawl "$$SPIDER"
+	uv run {{ project_name }} "$$SPIDER"
 
 check:
 	uv run pre-commit run --all-files

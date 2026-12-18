@@ -15,7 +15,7 @@ Copier template for Scrapy projects. Everything under `template/` is rendered in
 
 - Python 3.14, Scrapy 2.20, uv, ruff, pytest, pre-commit. Keep `requires-python`, `.python-version` and the Dockerfile base in step. With camoucat, `requires-python` is `>=3.14,<3.15` and playwright stays below 1.63.
 - No lock file in the template. Lower bounds in `template/pyproject.toml.jinja` must be older than the 7-day cooldown (`exclude-newer`) or the generated project will not lock; check this when raising one.
-- Ruff runs from local pre-commit hooks (`uv run --frozen ruff`), so the `ruff` dev dependency is the single version source.
+- Ruff runs from local pre-commit hooks (`uv run ruff`), so the `ruff` dev dependency is the single version source.
 - Spiders use the async `start()` API. Parsers are tested on static HTML and never hit the network.
 - Engine modules (`engines/*.py`) follow one contract: `META`, `SETTINGS`, `DEFAULT`; they never set `DOWNLOADER_MIDDLEWARES`.
 - Templates use only the answers defined in `copier.yml`. Every new question needs a default so `--defaults` keeps working.

@@ -2,6 +2,7 @@ name: CI
 
 on:
   push:
+    branches: [main, master]
   pull_request:
 
 permissions:
@@ -33,11 +34,10 @@ jobs:
 {%- endif %}
       - run: make smoke
 
-  # Runs on every push{% if has_browser %}; a browser engine makes the build take a few minutes, so
-  # drop the trigger to a schedule if that gets in the way{% endif %}.
+  # Builds the image so a broken Dockerfile shows up in the pull request
   docker:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - run: docker build -t scraper .
-      - run: docker run --rm scraper list
+      - run: docker run --rm scraper --list
