@@ -1,0 +1,52 @@
+FROM python:3.14-slim
+
+COPY --from=ghcr.io/astral-sh/uv:0.13.17 /uv /usr/local/bin/uv
+
+ENV UV_LINK_MODE=copy \
+    UV_COMPILE_BYTECODE=1 \
+    UV_PYTHON_DOWNLOADS=never \
+    UV_NO_CACHE=1 \
+    PATH="/app/.venv/bin:$PATH"{% if 'playwright' in engines or 'patchright' in engines %} \
+    PLAYWRIGHT_BROWSERS_PATH=/ms-playwright{% endif %}
+
+RUN useradd --create-home --uid 1000 app \
+    && mkdir /app && chown app:app /app
+WORKDIR /app
+
+{% if 'camoucat' in engines -%}
+# The app user owns the venv: Camoucat writes into it and into its cache at run time
+{% endif -%}
+USER app
+
+# Dependencies and browsers come before the source, so editing a spider reinstalls neither
+COPY --chown=app:app pyproject.toml uv.lock ./
+RUN uv sync --locked --no-dev --no-install-project
+{%- if has_browser %}
+
+USER root
+# The Playwright driver is a Node binary that needs libatomic, absent from the slim image
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libatomic1 \
+    && rm -rf /var/lib/apt/lists/*
+{%- if 'playwright' in engines %}
+RUN playwright install --with-deps chromium
+{%- endif %}
+{%- if 'patchright' in engines %}
+RUN patchright install --with-deps chromium
+{%- endif %}
+{%- if 'camoucat' in engines %}
+# Camoufox is a Firefox build: playwright knows the system libraries Firefox needs
+RUN playwright install-deps firefox
+{%- endif %}
+USER app
+{%- if 'camoucat' in engines %}
+RUN camoucat fetch
+{%- endif %}
+{%- endif %}
+
+COPY --chown=app:app README.md scrapy.cfg ./
+COPY --chown=app:app src ./src
+RUN uv sync --locked --no-dev
+
+ENTRYPOINT ["scrapy"]
+CMD ["list"]
