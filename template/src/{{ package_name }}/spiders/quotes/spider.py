@@ -1,9 +1,10 @@
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator
 
 import scrapy
 from scrapy.http import Response
 
-from src.items import QuoteItem
+from .items import QuoteItem
+from .parsers import next_page_url, parse_quotes
 
 
 class QuotesSpider(scrapy.Spider):
@@ -13,14 +14,10 @@ class QuotesSpider(scrapy.Spider):
     async def start(self) -> AsyncIterator[scrapy.Request]:
         yield scrapy.Request("https://quotes.toscrape.com/")
 
-    def parse(self, response: Response) -> Iterator[QuoteItem | scrapy.Request]:
-        for quote in response.css("div.quote"):
-            yield QuoteItem(
-                text=quote.css("span.text::text").get(default=""),
-                author=quote.css("small.author::text").get(default=""),
-                tags=quote.css("a.tag::text").getall(),
-            )
-
-        next_page = response.css("li.next a::attr(href)").get()
-        if next_page:
-            yield response.follow(next_page, callback=self.parse)
+    async def parse(
+        self, response: Response
+    ) -> AsyncIterator[QuoteItem | scrapy.Request]:
+        for item in parse_quotes(response):
+            yield item
+        if next_url := next_page_url(response):
+            yield scrapy.Request(next_url, callback=self.parse)
